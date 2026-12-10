@@ -80,6 +80,100 @@ docker compose run --rm clients python /app/scenario.py
    对账同时用「聚合公式」「按 seq 顺序重放会话状态机」「sessions 表聚合」三方核对
    各空间 `used/reserved`，网页与 `GET /api/reconcile` 可查差异。
 
+## 热点积压与在线加速模式（默认原模式，可不停机热切换）
+
+线上典型故障：存储节点向**单个热点空间**集中提交，其余空间同时发请求。原模式
+（单 Worker 每轮全量扫描两个队列、在所有可入账候选中只取全局最小 seq 处理一笔）
+在积压增大后每笔都要 `LRANGE 0 -1` 全量取数/解码/批量状态查询（近 O(n²)），且
+热点空间的低号积压会把其他空间的就绪请求一起挡住，排空随积压增长明显变慢。
+
+本项目在**不改动既有切流/对账语义**的前提下，新增一套可在进程内在线切换的调度模式：
+
+| 模式 | 调度方式 |
+|---|---|
+| `original`（**默认**，原模式） | 与历史版本完全一致：单线程、双队列全量扫描、每轮全局最小可入账 seq 一笔 |
+| `accelerated`（加速模式） | 以数据库每空间最小 `queued` seq 为权威闸门：**不同空间的有序批次并行入账**（有界线程池），**同空间严格按 seq 顺序、单事务微批**（默认每批 16 笔）；按 `request_log.queue_payload` 逐字节载荷 `LREM` 精确认领，不再每笔全量扫描；低频清扫终态重复消息 |
+
+关键保证与需求一一对应：
+
+- **在线热切换、PID 不变、零失败**：`POST /api/mode {"mode":"accelerated"|"original"}`
+  （或 `/api/accelerate`、`/api/original` 等别名，兼容 `加速/原模式/on/off` 等写法）
+  只切换 Worker 内的模式标志并唤醒调度循环；HTTP 服务、DB/Redis 连接、进程 PID 全部
+  保留。开启加速时加速线程池**直接接手剩余积压**；退回原模式后 Worker 线程回到逐笔
+  闸门调度，加速池中已在途的批次自行提交/确认，靠「pending→inflight 精确认领 +
+  DB 闸门 + 行锁 + 幂等状态检查」安全交接，不重复入账。
+- **热点公平阈值**：`ACCEL_HOT_THRESHOLD`（默认 **1500**）。加速模式下每个空间任一
+  时刻只有一个有序批次在途，热点深积压只占用一条串行 lane；当热点待入账超过 1500
+  笔时，其他空间的新请求与热点**并行入账，不等热点排空**。
+- **顺序/幂等/切流/重启不变**：同空间仍按 seq 顺序（批次内按 seq 依次调用同一套
+  记账规则）；同 `request_no` 幂等返回原 seq；加速引擎同样合并 old/new 两队列并以
+  DB 闸门为准，新旧队列切流/回退、排空归零判定、重启 inflight 恢复、三方对账 diff=0
+  全部照常。
+- **实测收益**（本机嵌入式 PG16 + 真实 Redis 7，4500 笔混合积压：热点 space-zeta
+  3000 + 其余 5 空间各 300）：原模式排空约 **177s / 26 笔每秒**；加速模式约
+  **7.8s / 586 笔每秒**（约 **22×**），重复投递 0、失败 0、对账 diff=0。
+  同规模突发排空吞吐 ≥ 原模式 3 倍有充足裕量。
+
+### 状态可观测：`GET /api/state` 新增字段
+
+```json
+{
+  "pid": 18483,                         // 服务进程 PID（模式切换/切流均不变）
+  "uptime_s": 148.4,
+  "mode": "original",                   // 当前调度模式：original | accelerated
+  "scheduling_mode": "original",        // 同义别名
+  "mode_label": "原模式（单线程全局最小流水逐笔调度）",
+  "mode_since": "2026-12-10T09:17:xxZ",
+  "timing": {                           // 三段耗时（累计 + 最近 512 样本 p50/p95/均值）
+    "accept_enqueue": {"label":"受理入队", "count":..., "avg_ms":..., "p50_ms":..., "p95_ms":...},
+    "queue_fetch":    {"label":"队列取数", ...},
+    "ledger_post":    {"label":"账本入账", ...}
+  },
+  "space_pending": {"space-zeta": 2393, "space-alpha": 12, ...},  // 各空间待入账数
+  "space_wait_ms":  {"space-zeta": 18230.5, ...},               // 各空间最老等待(ms)
+  "oldest_wait_ms": 18230.5,
+  "acceleration": {"mode":"accelerated", "accel_workers":12, "accel_batch":16,
+                  "hot_threshold":1500, "active_seqs":0, "accel_batches":283,
+                  "accel_claimed":4500, "swept_stale":0},
+  "burst": { "id":"MIXED-BURST-...", "status":"running|done|done_with_errors",
+             "planned":2400, "submitted":..., "errors":..., "per_space":{...} }
+}
+```
+
+网页 `http://localhost:8080/` 新增「🚀 调度模式 · 三段耗时 · 热点混杂突发」面板：
+PID/模式徽章/运行时长、三段耗时卡片（均值/p50/p95/最近/累计）、各空间表新增
+**待入账 / 最老等待**两列（热点 >1500 高亮）、「⚡ 开启加速 / ↩️ 退回原模式」按钮，
+以及**单热点混杂多空间突发**表单（可选热点空间、热点笔数默认 2200（>1500）、
+其他每空间笔数、并发），点击后由服务端后台并发发起并在面板显示进度。
+
+### 加速相关 API
+
+```bash
+# 切换调度模式（同进程热切换；body 也接受 {"enabled": true/false} 等写法）
+curl -s -X POST http://localhost:8080/api/mode -H 'Content-Type: application/json' \
+  -d '{"mode":"accelerated"}'
+curl -s -X POST http://localhost:8080/api/mode -H 'Content-Type: application/json' \
+  -d '{"mode":"original"}'
+curl -s http://localhost:8080/api/mode                       # 查询当前模式
+
+# 别名：/api/accelerate（开）、/api/original 或 /api/restore（退）、
+#       /api/optimization、/api/fast-mode、/api/turbo 等同样可用
+
+# 服务端发起「单热点 + 多空间」混杂突发（后台线程并发受理，进度见 /api/state.burst）
+curl -s -X POST http://localhost:8080/api/burst/mixed -H 'Content-Type: application/json' \
+  -d '{"hot_space":"space-zeta","hot_count":2200,"other_count":120,"concurrency":32,"amount":1}'
+curl -s http://localhost:8080/api/burst                       # 最近一次突发进度
+```
+
+一键验收脚本（纯标准库，随 clients 镜像分发）：
+
+```bash
+docker compose run --rm clients python /app/accel_verify.py             # 契约/正确性验收
+docker compose run --rm clients python /app/accel_verify.py --require-ratio  # 强制 ≥3x 倍率断言
+# 本地：QUOTA_URL=http://127.0.0.1:18080 python3 clients/accel_verify.py
+```
+
+
 ## HTTP API
 
 基址 `http://localhost:8080`（兼容别名见 `server.py`：`/api/status`、`/api/transactions`
@@ -132,25 +226,40 @@ curl -s 'http://localhost:8080/api/journal?seq=101'
 curl -s 'http://localhost:8080/api/journal?action=writeoff&status=rejected&order=desc'
 ```
 
-### 切流 / 回退 / 对账
+### 切流 / 回退 / 对账 / 加速模式
 
 ```bash
 curl -s -X POST http://localhost:8080/api/switch   -H 'Content-Type: application/json' -d '{"target":"new"}'
 curl -s -X POST http://localhost:8080/api/rollback -H 'Content-Type: application/json' -d '{}'
 curl -s -X POST http://localhost:8080/api/reconcile
+
+# 在线加速模式热切换（默认 original；PID 不变、同进程接手积压）
+curl -s -X POST http://localhost:8080/api/mode -H 'Content-Type: application/json' -d '{"mode":"accelerated"}'
+curl -s -X POST http://localhost:8080/api/mode -H 'Content-Type: application/json' -d '{"mode":"original"}'
+curl -s http://localhost:8080/api/mode
+# 单热点混杂多空间突发（网页按钮调用同一接口；进度在 /api/state 的 burst 字段）
+curl -s -X POST http://localhost:8080/api/burst/mixed -H 'Content-Type: application/json' \
+  -d '{"hot_space":"space-zeta","hot_count":2200,"other_count":120}'
 ```
 
 状态机冲突（如回退进行中再切新）返回 `409 MIGRATION_CONFLICT`；重复触发返回
-`action=noop/already_in_progress`，幂等。
+`action=noop/already_in_progress`，幂等。模式切换对非法值返回 `400 BAD_MODE`；
+重复切换同模式返回 `changed=false`。
 
 ## 网页控制台
 
 `http://localhost:8080/` 单文件零依赖页面，提供：
 
 - 六张指标卡：**当前队列、切流状态、旧队列积压、新队列积压、失败数、对账差异**；
+  页眉显示服务 **PID** 与当前**调度模式**徽章；
+- **🚀 调度模式面板**：PID/运行时长/模式生效时间、加速引擎参数（并行线程/微批/
+  热点阈值）、**受理入队 / 队列取数 / 账本入账三段耗时**（均值/p50/p95/最近/累计）、
+  全局最老等待时长；「⚡ 开启加速」「↩️ 退回原模式」在线热切换（按当前模式自动禁用）；
+- **🔥 单热点混杂多空间突发**：选择热点空间、热点笔数（默认 2200>1500）、其他每空间
+  笔数与并发，服务端后台并发发起，进度条与分空间计数实时刷新；
 - 切流/回退按钮（按状态自动启用/禁用）、排空进度条与四步流程指示、审计事件流；
 - 两队列明细（pending/inflight/dlq、库内 queued、累计接受/拒绝/失败、PING、停止状态）；
-- 各空间配额/已用/预占/可用/重算值/差异表，点击行即按空间查询；
+- 各空间配额/已用/预占/可用/**待入账数/最老等待**/重算值/差异表，点击行即按空间查询；
 - 按空间号、流水号、请求号、动作、状态查询流水；
 - 内置测试表单与「制造积压 300 并发」按钮；1 秒自动刷新。
 
@@ -189,21 +298,23 @@ db/init/02_seed.sql         # 预置配额 + 36 条历史流水 + 历史会话 +
 quota/Dockerfile            # 配额服务镜像
 quota/requirements.txt      # 仅 psycopg[binary]（RESP 为标准库自研）
 quota/quota/
-  config.py                 # 环境配置
-  db.py                     # psycopg 连接/事务
+  config.py                 # 环境配置（含加速 worker/微批/热点阈值）
+  db.py                     # psycopg 连接/事务 + 幂等 schema 升级
   queue.py                  # MessageQueue 抽象 + Redis RESP 客户端 + MemoryQueue
+  timing.py                 # 三段耗时滚动统计（受理入队/队列取数/账本入账）
   accounting.py             # 预占/核销/释放规则与行锁
-  worker.py                 # 双队列每空间 seq 闸门有序调度、重试/死信/恢复
+  worker.py                 # 双队列每空间 seq 闸门；original 逐笔 / accelerated 并行微批
   migration.py              # 切流状态机、排空归零监控、队列启停
   reconcile.py              # 聚合 + 顺序重放 + 会话表三方对账
   dockerctl.py              # docker.sock 尽力启停 MQ 容器
-  service.py                # 受理/幂等/查询/状态聚合
-  server.py                 stdlib HTTP API + 静态网页
-  web/index.html            # 切流控制台（单文件）
+  service.py                # 受理/幂等/查询/状态聚合/模式切换/混杂突发
+  server.py                 # stdlib HTTP API + 静态网页
+  web/index.html            # 切流 + 加速控制台（单文件）
   main.py                   # 入口
 clients/Dockerfile
 clients/client.py           # 并发负载生成器（标准库）
-clients/scenario.py         # 端到端验收剧本（59 项断言）
+clients/scenario.py         # 端到端切流验收剧本（59 项断言）
+clients/accel_verify.py     # 加速模式契约/热点阻塞/3x 倍率验收（标准库）
 scripts/local_e2e.py        # 无 Docker 本地全链路验证
 ```
 

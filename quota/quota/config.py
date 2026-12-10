@@ -53,6 +53,20 @@ class Config:
     queue_connect_timeout: float = float(os.environ.get("QUEUE_CONNECT_TIMEOUT", "5"))
     max_attempts: int = _int("MAX_ATTEMPTS", 5)
 
+    # ---- 在线加速模式（默认 original 原模式；可经 /api/mode 不重启切换） ----
+    # 启动时的调度模式：original=原单线程全局最小 seq 调度；accelerated=空间并行+热点公平
+    initial_mode: str = os.environ.get("INITIAL_SCHED_MODE", "original").lower()
+    # 加速模式下并行入账线程数（不同空间可并行；同空间严格按 seq 串行/批序）
+    accel_workers: int = _int("ACCEL_WORKERS", "12")
+    # 加速模式下同一空间单事务内按 seq 顺序批量入账的最大笔数（1=逐笔事务）
+    accel_batch: int = _int("ACCEL_BATCH", "8")
+    # 热点空间判定阈值：某空间待入账超过该笔数即视为热点，调度器保证其他空间 lane 不被阻塞
+    accel_hot_threshold: int = _int("ACCEL_HOT_THRESHOLD", "1500")
+    # 加速调度器空闲轮询间隔（秒）；有任务完成时由 kick 事件即时唤醒
+    accel_poll_interval: float = float(os.environ.get("ACCEL_POLL_INTERVAL", "0.02"))
+    # 加速模式下队列-库一致性清扫（清理终态重复投递）的间隔（秒）
+    accel_sweep_interval: float = float(os.environ.get("ACCEL_SWEEP_INTERVAL", "1.0"))
+
     def endpoint(self, name: str) -> QueueEndpoint:
         return self.old if name == "old" else self.new
 

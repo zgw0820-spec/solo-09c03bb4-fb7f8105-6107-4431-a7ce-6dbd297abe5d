@@ -98,6 +98,12 @@ services:
       WORKER_POLL_INTERVAL: "0.05"
       MONITOR_INTERVAL: "0.5"
       RECONCILE_INTERVAL: "3"
+      # 在线加速模式（网页/API 可随时热切换；启动默认 original 原模式）
+      INITIAL_SCHED_MODE: "original"
+      ACCEL_WORKERS: "12"          # 不同空间并行入账线程数
+      ACCEL_BATCH: "16"            # 同空间单事务按序微批笔数（保序、降提交开销）
+      ACCEL_HOT_THRESHOLD: "1500"  # 热点空间待入账阈值：超过后其他空间并行 lane 不被阻塞
+      ACCEL_POLL_INTERVAL: "0.02"
     ports:
       - "8080:8080"
     volumes:

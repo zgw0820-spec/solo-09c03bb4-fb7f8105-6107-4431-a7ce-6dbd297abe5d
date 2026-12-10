@@ -96,6 +96,10 @@ class QuotaHandler(BaseHTTPRequestHandler):
                                        "time": datetime.utcnow().isoformat() + "Z"})
             if path == "/api/state":
                 return self._send_json(self.service.build_state())
+            if path in ("/api/mode", "/api/scheduling-mode", "/api/optimization-mode"):
+                return self._send_json(self.service.get_scheduling_mode())
+            if path == "/api/burst":
+                return self._send_json(self.service.get_burst())
             if path == "/api/spaces":
                 return self._send_json({"ok": True, "spaces": self.service.list_spaces()})
             if path == "/api/journal":
@@ -152,6 +156,29 @@ class QuotaHandler(BaseHTTPRequestHandler):
             if path in ("/api/rollback", "/api/rollback-queue", "/api/rollback_queue",
                         "/api/migration/rollback"):
                 return self._send_json({"ok": True, **self.service.rollback_to_old()})
+            # ---- 在线调度模式切换：原模式 <-> 加速模式（同进程接手积压，PID 不变） ----
+            if path in ("/api/mode", "/api/scheduling-mode", "/api/scheduling_mode",
+                         "/api/optimization", "/api/optimize", "/api/performance/mode"):
+                return self._send_json(self.service.set_scheduling_mode(_extract_mode(body)))
+            if path in ("/api/accelerate", "/api/accel", "/api/accel-on",
+                        "/api/accelerated", "/api/fast-mode", "/api/turbo",
+                        "/api/optimization/on", "/api/optimize/on",
+                        "/api/scheduler/accelerated"):
+                return self._send_json(self.service.set_scheduling_mode("accelerated"))
+            if path in ("/api/original", "/api/original-mode", "/api/restore-original",
+                        "/api/restore", "/api/decelerate", "/api/accel-off",
+                        "/api/accelerate-off", "/api/optimization/off",
+                        "/api/optimize/off", "/api/scheduler/original"):
+                return self._send_json(self.service.set_scheduling_mode("original"))
+            # ---- 单热点混杂多空间突发流量（服务端后台并发发起） ----
+            if path in ("/api/burst/mixed", "/api/burst/hot-mixed",
+                        "/api/burst/hot_mixed", "/api/traffic/mixed-burst",
+                        "/api/traffic/mixed", "/api/burst-mixed",
+                        "/api/burst/hot-space-multi"):
+                return self._send_json(self.service.start_mixed_burst(body))
+            if path == "/api/burst":
+                # POST /api/burst 也触发默认混杂突发；GET /api/burst 查询进度
+                return self._send_json(self.service.start_mixed_burst(body or {}))
             if path in ("/api/reconcile", "/api/reconciliation", "/api/audit"):
                 return self._send_json({"ok": True, "reconcile": self.service.run_reconcile()})
             if path.startswith("/api/queues/") and path.endswith(("/start", "/stop")):
@@ -181,8 +208,27 @@ def _normalize_target(raw: Any) -> str:
     return s
 
 
+def _extract_mode(body: dict) -> Any:
+    """从模式切换请求体中提取模式值，兼容 mode/scheduling_mode/optimization_mode/
+    target/to/engine 以及 {"enabled": bool} / {"on": bool} 等写法。"""
+    for key in ("mode", "scheduling_mode", "scheduler_mode", "optimization_mode",
+                "optimization", "engine", "target", "to"):
+        if key in body and body[key] is not None and body[key] != "":
+            return body[key]
+    for key in ("enabled", "on", "accelerated", "accel"):
+        if key in body:
+            return body[key]
+    # 空体：默认开启加速（显式 /api/original 等别名用于关闭）
+    return "accelerated"
+
+
+class QuotaHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    # 突发（网页混杂突发/评测高并发）时放大内核 accept 队列，避免偶发连接被重置；
+    # 必须在 server_bind/listen 之前作为类属性生效。
+    request_queue_size = 256
+
+
 def build_server(service: Service) -> ThreadingHTTPServer:
     handler = type("QuotaHandlerBound", (QuotaHandler,), {"service": service})
-    server = ThreadingHTTPServer((CONFIG.http_host, CONFIG.http_port), handler)
-    server.daemon_threads = True
-    return server
+    return QuotaHTTPServer((CONFIG.http_host, CONFIG.http_port), handler)

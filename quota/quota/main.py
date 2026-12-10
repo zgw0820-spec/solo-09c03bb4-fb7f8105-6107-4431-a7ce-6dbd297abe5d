@@ -33,6 +33,13 @@ def main() -> None:
     db.wait_for_database(timeout_s=90)
     log.info("database connected: %s", CONFIG.database_url.split("@")[-1])
 
+    # 已存在数据卷的幂等 schema 升级（queue_payload / 闸门索引）；全新库由 init SQL 建齐
+    try:
+        db.ensure_schema()
+        log.info("schema ensured (queue_payload + gate indexes)")
+    except Exception as e:  # noqa: BLE001
+        log.warning("ensure_schema failed (continuing): %s", e)
+
     queues = build_queues()
     # 队列可达性仅告警（worker 会持续重连）
     for name, q in queues.items():

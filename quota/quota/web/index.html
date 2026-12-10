@@ -95,6 +95,27 @@
           border-radius:50%; animation:rot .8s linear infinite; vertical-align:-2px; }
   @keyframes rot { to { transform:rotate(360deg); } }
   .checkline { display:flex; align-items:center; gap:6px; font-size:12.5px; color:var(--muted); }
+  .accel-grid { display:grid; grid-template-columns:1.05fr 1.2fr; gap:18px; }
+  @media (max-width:1100px){ .accel-grid{grid-template-columns:1fr;} }
+  .mode-badge { display:inline-flex; align-items:center; gap:10px; font-size:22px; font-weight:800;
+                 padding:10px 20px; border-radius:12px; letter-spacing:.5px; }
+  .mode-original { background:rgba(167,139,250,.15); color:var(--old); border:1px solid rgba(167,139,250,.45); }
+  .mode-accel { background:rgba(52,211,153,.14); color:var(--new); border:1px solid rgba(52,211,153,.5);
+                box-shadow:0 0 22px rgba(52,211,153,.18); }
+  .timing-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+  @media (max-width:720px){ .timing-grid{grid-template-columns:1fr;} }
+  .tcard { background:#0b1424; border:1px solid var(--line); border-radius:10px; padding:12px 14px; min-width:0; }
+  .tcard .tname { font-size:12.5px; font-weight:700; color:var(--txt); display:flex; align-items:center; gap:6px; }
+  .tcard .tavg { font-size:24px; font-weight:800; margin-top:6px; font-variant-numeric:tabular-nums; color:var(--accent); }
+  .tcard .tavg small { font-size:12px; color:var(--muted); font-weight:600; }
+  .tcard .tstats { font-size:11.5px; color:var(--muted); margin-top:6px; line-height:1.7; font-variant-numeric:tabular-nums; }
+  .tbar { height:5px; background:var(--panel2); border-radius:99px; margin-top:8px; overflow:hidden; }
+  .tbar > i { display:block; height:100%; border-radius:99px; background:linear-gradient(90deg,var(--accent),var(--new)); width:0%; transition:width .4s; }
+  .burst-box { border-top:1px dashed var(--line); padding-top:16px; }
+  .pending-hot { color:var(--warn); font-weight:700; }
+  .wait-old { color:var(--bad); font-weight:700; }
+  .pid-chip { font-family:ui-monospace,Menlo,monospace; background:var(--panel2); border:1px solid var(--line);
+              padding:2px 9px; border-radius:7px; font-size:12.5px; color:var(--accent); }
 </style>
 </head>
 <body>
@@ -104,6 +125,8 @@
     <div class="sub">空间配额预占 / 核销 / 释放 · 全局递增流水号 · 同空间按序入账 · 在线切流与回退</div>
   </div>
   <div class="spacer"></div>
+  <div class="ctrl">PID <span class="pid-chip" id="hdrPid">—</span></div>
+  <div class="ctrl"><span id="hdrMode" class="badge b-gray">模式读取中</span></div>
   <div class="ctrl"><span id="healthDot" class="dot"></span><span id="healthText">连接中…</span></div>
   <div class="ctrl">
     <label class="checkline"><input type="checkbox" id="autoRefresh" checked style="min-width:auto"> 自动刷新 1s</label>
@@ -146,10 +169,76 @@
     </div>
   </section>
 
+  <!-- 性能模式 / 三段耗时 / 混杂突发 -->
+  <section class="section">
+    <div class="panel">
+      <h2>🚀 调度模式 · 三段耗时 · 热点混杂突发
+        <span class="muted" style="font-size:12px;font-weight:400">同进程在线热切换，PID 不变，直接接手剩余积压</span>
+      </h2>
+      <div class="accel-grid">
+        <div>
+          <div id="modeBadge" class="mode-badge mode-original">—</div>
+          <dl class="kv" style="margin-top:12px">
+            <dt>服务 PID</dt><dd><span class="pid-chip" id="svcPid">—</span></dd>
+            <dt>进程已运行</dt><dd id="svcUptime">—</dd>
+            <dt>当前模式生效于</dt><dd id="modeSince">—</dd>
+            <dt>加速引擎</dt><dd id="accelParams">—</dd>
+            <dt>加速累计批次 / 认领</dt><dd id="accelCounters">—</dd>
+            <dt>最老待入账等待</dt><dd id="oldestWait" class="warn-text">—</dd>
+            <dt>全局待入账</dt><dd id="pendingTotal">—</dd>
+          </dl>
+          <div class="row-actions">
+            <button class="btn btn-primary" id="accelOnBtn">⚡ 开启加速</button>
+            <button class="btn btn-warn" id="accelOffBtn">↩️ 退回原模式</button>
+          </div>
+          <div class="footer-note" style="margin-top:10px">
+            <b>原模式</b>：单线程每轮全量扫描两队列、全局只取最小流水一笔；积压增大后每笔都要
+            全量取数/解码/状态查询，且热点空间低号积压会挡住其他空间就绪请求。<br>
+            <b>加速模式</b>：以数据库每空间最小 queued seq 为权威闸门，<b>不同空间并行入账、
+            同空间按流水号有序微批</b>，按 <span class="mono">queue_payload</span> 精确认领（不再全量扫描）。
+            热点空间待入账超过 <b id="hotThresholdLabel">1500</b> 笔时，其他空间新请求与热点并行入账、
+            不等热点排空。开启/回退均不重启进程，在途与后续请求无缝切换；幂等、按序、对账为 0 不变。
+          </div>
+        </div>
+        <div>
+          <div class="timing-grid" id="timingGrid"></div>
+          <div class="footer-note" style="margin-top:12px">
+            三段耗时为服务端实测滚动统计（最近 512 样本的 p50/p95 与累计均值）：
+            <b>受理入队</b>覆盖校验→流水号→落库→RPUSH；<b>队列取数</b>为 Redis 扫描/认领；
+            <b>账本入账</b>为记账事务（含行锁与规则执行）。切换模式后近期窗口自动重新计时。
+          </div>
+        </div>
+      </div>
+      <div class="burst-box">
+        <h2 style="font-size:14px;margin-bottom:10px">🔥 单热点空间混杂多空间突发（服务端并发发起）</h2>
+        <form class="query" id="mixedBurstForm" style="align-items:end">
+          <label class="f">热点空间
+            <select id="mbHotSpace"></select>
+          </label>
+          <label class="f">热点笔数（&gt;1500）
+            <input id="mbHotCount" type="number" value="2200" min="1" max="20000" style="min-width:120px">
+          </label>
+          <label class="f">其他每空间笔数
+            <input id="mbOtherCount" type="number" value="120" min="0" max="5000" style="min-width:130px">
+          </label>
+          <label class="f">发起并发
+            <input id="mbConcurrency" type="number" value="32" min="1" max="128" style="min-width:90px">
+          </label>
+          <button class="btn btn-primary" type="submit" id="mbStartBtn">🔥 发起混杂突发</button>
+        </form>
+        <div class="progress" style="margin-top:12px"><i id="mbBar" style="background:linear-gradient(90deg,#f59e0b,#ef4444)"></i></div>
+        <div id="mbStatus" class="muted" style="font-size:12.5px;margin-top:7px">
+          未发起。默认：热点 space-zeta 2200 笔 + 其余 5 个预置空间各 120 笔（每笔 amount=1，额度充足）；
+          可在上方先「开启加速」再发起，观察其他空间待入账与最老等待不被热点阻塞。
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- 切流操作 -->
   <section class="section">
     <div class="panel">
-      <h2>🔀 切流 / 回退控制
+      <h2>🔀 新旧队列切流 / 回退控制
         <button class="btn btn-ghost btn-sm" id="reconBtn" style="margin-left:auto">立即对账</button>
       </h2>
       <div class="mig-grid">
@@ -212,7 +301,8 @@
         <table id="spacesTable">
           <thead><tr>
             <th>空间号</th><th>配额上限</th><th>已用</th><th>预占中</th><th>可用</th>
-            <th>活跃会话</th><th>重算已用</th><th>重算预占</th><th>差异</th><th>状态</th>
+            <th>活跃会话</th><th>待入账</th><th>最老等待</th>
+            <th>重算已用</th><th>重算预占</th><th>差异</th><th>状态</th>
           </tr></thead>
           <tbody></tbody>
         </table>
@@ -342,9 +432,90 @@ function queuePanelHtml(q, side) {
     </dl>`;
 }
 
+function fmtWait(ms) {
+  if (ms == null) return '—';
+  if (ms < 1000) return Math.round(ms) + 'ms';
+  if (ms < 60000) return (ms/1000).toFixed(1) + 's';
+  return (ms/60000).toFixed(1) + 'min';
+}
+
+function renderPerf(s) {
+  const mode = s.mode || 'original';
+  const accel = s.acceleration || {};
+  // 页眉 PID / 模式
+  $('hdrPid').textContent = s.pid ?? '—';
+  const hdrMode = $('hdrMode');
+  hdrMode.textContent = mode === 'accelerated' ? '⚡ 加速模式' : '原模式';
+  hdrMode.className = 'badge ' + (mode === 'accelerated' ? 'b-new' : 'b-old');
+  // 主模式徽章
+  const badge = $('modeBadge');
+  badge.textContent = mode === 'accelerated' ? '⚡ 加速模式（空间并行）' : '🛡️ 原模式（逐笔有序）';
+  badge.className = 'mode-badge ' + (mode === 'accelerated' ? 'mode-accel' : 'mode-original');
+  $('svcPid').textContent = s.pid ?? '—';
+  $('svcUptime').textContent = s.uptime_s != null ? fmtWait(s.uptime_s*1000) + '（' + Math.floor(s.uptime_s/3600) + 'h' + Math.floor((s.uptime_s%3600)/60) + 'm）' : '—';
+  $('modeSince').textContent = s.mode_since ? fmtTime(s.mode_since) : '—';
+  $('hotThresholdLabel').textContent = accel.hot_threshold ?? 1500;
+  $('accelParams').innerHTML = mode === 'accelerated'
+    ? `并行线程 <b>${accel.pool_size ?? accel.accel_workers ?? '—'}</b> · 同空间批 <b>${accel.accel_batch ?? '—'}</b> · 热点阈值 <b>${accel.hot_threshold ?? 1500}</b>`
+    : '单线程全局最小 seq 调度（切换后启用并行引擎）';
+  $('accelCounters').textContent = mode === 'accelerated'
+    ? `批次 ${fmtNum(accel.accel_batches)} · 认领 ${fmtNum(accel.accel_claimed)} · 在途 seq ${fmtNum(accel.active_seqs)} · 清扫重复 ${fmtNum(accel.swept_stale)}`
+    : `worker 已处理 ${fmtNum(s.counters.worker_applied)} 笔`;
+  $('oldestWait').textContent = fmtWait(s.oldest_wait_ms);
+  $('pendingTotal').textContent = fmtNum(s.pending_total ?? (s.counters && s.counters.queued));
+  // 按钮可用性
+  $('accelOnBtn').disabled = (mode === 'accelerated');
+  $('accelOffBtn').disabled = (mode !== 'accelerated');
+  // 三段耗时卡片
+  const t = s.timing || {};
+  const order = [['accept_enqueue','📥 受理入队'],['queue_fetch','🧺 队列取数'],['ledger_post','📒 账本入账']];
+  const p95max = Math.max(1, ...order.map(([k]) => (t[k] && t[k].p95_ms) || 0));
+  $('timingGrid').innerHTML = order.map(([k, label]) => {
+    const st = t[k] || {};
+    const avg = st.avg_ms;
+    const p95 = st.p95_ms;
+    const last = st.last_ms;
+    const barW = p95 == null ? 0 : Math.max(3, Math.round(p95 / p95max * 100));
+    return `<div class="tcard">
+      <div class="tname">${label}</div>
+      <div class="tavg">${avg == null ? '—' : avg.toFixed(2)} <small>ms 均值</small></div>
+      <div class="tbar"><i style="width:${barW}%"></i></div>
+      <div class="tstats">
+        p50 ${st.p50_ms==null?'—':st.p50_ms+'ms'} · p95 ${p95==null?'—':p95+'ms'} · 最近 ${last==null?'—':last+'ms'}<br>
+        样本 ${fmtNum(st.count)} · 累计 ${st.total_ms==null?'—':Math.round(st.total_ms)+'ms'} · 最大 ${st.max_ms?st.max_ms+'ms':'—'}
+      </div>
+    </div>`;
+  }).join('');
+  // 热点空间下拉（保留当前选择）
+  const sel = $('mbHotSpace');
+  const cur = sel.value;
+  sel.innerHTML = (s.spaces||[]).map(sp=>`<option value="${esc(sp.space_id)}">${esc(sp.space_id)}（待入账 ${sp.pending||0}）</option>`).join('');
+  if (cur) sel.value = cur;
+  if (!sel.value && (s.spaces||[]).some(sp=>sp.space_id==='space-zeta')) sel.value = 'space-zeta';
+  renderBurst(s.burst);
+}
+
+function renderBurst(b) {
+  const bar = $('mbBar'), status = $('mbStatus'), btn = $('mbStartBtn');
+  if (!b) { bar.style.width = '0%'; return; }
+  const pct = b.planned ? Math.min(100, Math.round(b.submitted / b.planned * 100)) : 0;
+  bar.style.width = pct + '%';
+  const running = b.status === 'running';
+  btn.disabled = running;
+  btn.textContent = running ? '⏳ 突发发起中…' : '🔥 发起混杂突发';
+  const perSpace = Object.entries(b.per_space||{}).map(([sp,v])=>
+    `${sp.replace('space-','')}: ${v.submitted}/${v.planned}${v.errors?(' ⚠'+v.errors):''}`).join(' · ');
+  const stateTxt = {running:'进行中', done:'完成', done_with_errors:'完成（有失败）', error:'错误'}[b.status] || b.status;
+  status.innerHTML = `<b>[${stateTxt}]</b> ${esc(b.id||'')} · 已受理 <b>${fmtNum(b.submitted)}</b>/${fmtNum(b.planned)}`
+    + (b.errors ? ` · <span class="bad-text">失败 ${fmtNum(b.errors)}</span>` : ' · <span class="ok-text">零提交失败</span>')
+    + `<br><span class="muted">${esc(perSpace)}</span>`
+    + (b.finished_at ? ` · 完成于 ${fmtTime(b.finished_at)}` : '');
+}
+
 function renderState(s) {
   $('healthDot').style.background = 'var(--ok)';
   $('healthText').textContent = '服务在线 · ' + fmtTime(s.server_time);
+  try { renderPerf(s); } catch(e) { console.error('renderPerf', e); }
 
   const cq = s.current_queue;
   $('curQueue').innerHTML = cq==='new'
@@ -429,6 +600,8 @@ function renderState(s) {
       <td>${fmtNum(sp.reserved)}</td>
       <td class="${sp.available<0?'bad-text':'ok-text'}">${fmtNum(sp.available)}</td>
       <td>${fmtNum(sp.active_sessions)}</td>
+      <td class="${(sp.pending||0)>1500?'pending-hot':(sp.pending||0)>0?'warn-text':''}">${fmtNum(sp.pending||0)}</td>
+      <td class="${(sp.oldest_wait_ms||0)>10000?'wait-old':''}">${fmtWait(sp.oldest_wait_ms)}</td>
       <td>${fmtNum(sp.calc_used)}</td>
       <td>${fmtNum(sp.calc_reserved)}</td>
       <td class="${sp.diff===0?'ok-text':'bad-text'}">${fmtNum(sp.diff)}</td>
@@ -499,6 +672,51 @@ async function postAction(url, body, okMsg) {
 
 $('switchBtn').onclick = () => postAction('/api/switch', {target:'new'}, '已触发切往新队列');
 $('rollbackBtn').onclick = () => postAction('/api/rollback', {}, '已触发回退到旧队列');
+
+// 在线调度模式切换（同进程热切换，PID 不变，直接接手剩余积压）
+async function setMode(mode, label) {
+  const btn = mode === 'accelerated' ? $('accelOnBtn') : $('accelOffBtn');
+  btn.disabled = true;
+  try {
+    const d = await api('/api/mode', {method:'POST', headers:{'Content-Type':'application/json'},
+                                      body: JSON.stringify({mode})});
+    toast((d.message || label) + `（PID ${d.pid} 不变）`, 'ok');
+    await refreshState();
+  } catch(e) {
+    toast('模式切换失败：'+e.message, 'err');
+    await refreshState();
+  }
+}
+$('accelOnBtn').onclick = () => setMode('accelerated', '已开启加速');
+$('accelOffBtn').onclick = () => setMode('original', '已退回原模式');
+
+// 单热点混杂多空间突发（服务端后台并发，进度经 /api/state 的 burst 字段轮询）
+$('mixedBurstForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const body = {
+    hot_space: $('mbHotSpace').value,
+    hot_count: parseInt($('mbHotCount').value || '2200', 10),
+    other_count: parseInt($('mbOtherCount').value || '120', 10),
+    concurrency: parseInt($('mbConcurrency').value || '32', 10),
+    amount: 1,
+  };
+  $('mbStartBtn').disabled = true;
+  $('mbStatus').innerHTML = '<span class="spin"></span> 正在服务端并发发起突发…';
+  try {
+    const d = await api('/api/burst/mixed', {method:'POST', headers:{'Content-Type':'application/json'},
+                                            body: JSON.stringify(body)});
+    if (d.action === 'already_running') {
+      toast('已有一个混杂突发在进行中，请等待完成', '');
+    } else {
+      const b = d.burst || {};
+      toast(`混杂突发已发起：热点 ${b.hot_space} ${b.planned} 笔（含多空间）`, 'ok');
+    }
+    await refreshState();
+  } catch(err) {
+    $('mbStatus').innerHTML = `<span class="bad-text">发起失败：${esc(err.message)}</span>`;
+    $('mbStartBtn').disabled = false;
+  }
+});
 $('reconBtn').onclick = async () => {
   try { const d = await api('/api/reconcile',{method:'POST'}); toast(d.reconcile.ok?'对账完成：差异 0':'对账发现差异 '+d.reconcile.diff, d.reconcile.ok?'ok':'err'); await refreshState(); }
   catch(e){ toast('对账失败：'+e.message,'err'); }

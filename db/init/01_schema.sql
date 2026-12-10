@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS request_log (
     result_json    JSONB,
     attempts       INTEGER NOT NULL DEFAULT 0,
     enqueued_at    TIMESTAMPTZ,
+    -- 实际 RPUSH 到队列的原始信封（与 Redis List 中的载荷逐字节一致）；
+    -- 加速调度器据此按 seq 精确认领（LREM 精确匹配），无需每轮全量扫描队列。
+    queue_payload  TEXT,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     processed_at   TIMESTAMPTZ,
     failed_at      TIMESTAMPTZ
@@ -42,6 +45,11 @@ CREATE INDEX IF NOT EXISTS idx_request_log_space_seq ON request_log (space_id, s
 CREATE INDEX IF NOT EXISTS idx_request_log_status    ON request_log (status);
 CREATE INDEX IF NOT EXISTS idx_request_log_queue      ON request_log (queue_name, status);
 CREATE INDEX IF NOT EXISTS idx_request_log_reqno      ON request_log (request_no);
+-- 顺序闸门/各空间待入账统计的专用部分索引：只覆盖仍在排队的流水
+CREATE INDEX IF NOT EXISTS idx_request_log_space_queued
+    ON request_log (space_id, seq) WHERE status = 'queued';
+CREATE INDEX IF NOT EXISTS idx_request_log_queued_created
+    ON request_log (created_at) WHERE status = 'queued';
 
 -- 会话表：一个会话对应一次预占生命周期（reserve -> writeoff/release）
 CREATE TABLE IF NOT EXISTS sessions (

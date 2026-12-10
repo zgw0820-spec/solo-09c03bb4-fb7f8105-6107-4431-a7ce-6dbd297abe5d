@@ -117,3 +117,21 @@ def wait_for_database(timeout_s: float = 90.0) -> None:
             reset_conn()
         time.sleep(1.0)
     raise RuntimeError(f"database/schema not ready: {last_err}")
+
+
+def ensure_schema() -> None:
+    """对已存在的数据卷做幂等的轻量 schema 升级（全新库已由 init SQL 建齐）。
+
+    新增 queue_payload（加速调度器精确认领所需的原始信封）与顺序闸门部分索引。
+    所有语句均 IF NOT EXISTS / ADD COLUMN IF NOT EXISTS，可重复执行。
+    """
+    statements = [
+        "ALTER TABLE request_log ADD COLUMN IF NOT EXISTS queue_payload TEXT",
+        "CREATE INDEX IF NOT EXISTS idx_request_log_space_queued "
+        "ON request_log (space_id, seq) WHERE status = 'queued'",
+        "CREATE INDEX IF NOT EXISTS idx_request_log_queued_created "
+        "ON request_log (created_at) WHERE status = 'queued'",
+    ]
+    with transaction() as conn:
+        for sql in statements:
+            conn.execute(sql)
