@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>配额服务 · 队列切流控制台</title>
+<style>
+  :root {
+    --bg:#0f172a; --panel:#1e293b; --panel2:#273449; --line:#334155;
+    --txt:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --ok:#22c55e;
+    --warn:#f59e0b; --bad:#ef4444; --old:#a78bfa; --new:#34d399;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"PingFang SC","Microsoft YaHei",system-ui,-apple-system,"Segoe UI",sans-serif;
+         background:linear-gradient(160deg,#0b1220,#0f172a 40%,#111c33); color:var(--txt); font-size:14px; }
+  header { padding:18px 26px 14px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
+  header h1 { font-size:19px; margin:0; font-weight:700; letter-spacing:.5px; }
+  header .sub { color:var(--muted); font-size:12.5px; }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--ok); box-shadow:0 0 8px var(--ok); margin-right:6px; }
+  .spacer { flex:1; }
+  .ctrl { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:12.5px; }
+  main { padding:18px 26px 40px; max-width:1500px; margin:0 auto; }
+  .grid { display:grid; gap:14px; }
+  .cards { grid-template-columns:repeat(6,minmax(0,1fr)); }
+  @media (max-width:1200px){ .cards{grid-template-columns:repeat(3,1fr);} }
+  @media (max-width:720px){ .cards{grid-template-columns:repeat(2,1fr);} }
+  .card { background:linear-gradient(180deg,var(--panel),#1a2436); border:1px solid var(--line);
+          border-radius:12px; padding:14px 16px; min-width:0; }
+  .card .label { color:var(--muted); font-size:12px; display:flex; align-items:center; gap:6px; }
+  .card .value { font-size:26px; font-weight:700; margin-top:6px; font-variant-numeric:tabular-nums; word-break:break-all; }
+  .card .hint { color:var(--muted); font-size:11.5px; margin-top:4px; }
+  .badge { display:inline-block; padding:2px 10px; border-radius:999px; font-size:12px; font-weight:600; }
+  .b-old { background:rgba(167,139,250,.16); color:var(--old); border:1px solid rgba(167,139,250,.4); }
+  .b-new { background:rgba(52,211,153,.15); color:var(--new); border:1px solid rgba(52,211,153,.4); }
+  .b-stable { background:rgba(34,197,94,.14); color:var(--ok); border:1px solid rgba(34,197,94,.4); }
+  .b-mig { background:rgba(245,158,11,.16); color:var(--warn); border:1px solid rgba(245,158,11,.45); }
+  .b-bad { background:rgba(239,68,68,.15); color:var(--bad); border:1px solid rgba(239,68,68,.45); }
+  .b-gray { background:rgba(148,163,184,.14); color:var(--muted); border:1px solid var(--line); }
+  .section { margin-top:18px; }
+  .section > h2 { font-size:15px; margin:0 0 10px; display:flex; align-items:center; gap:10px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px; }
+  .mig-grid { display:grid; grid-template-columns:1.2fr 1fr; gap:16px; }
+  @media (max-width:1000px){ .mig-grid{grid-template-columns:1fr;} }
+  .steps { display:flex; align-items:center; gap:0; margin:14px 0 6px; flex-wrap:wrap; }
+  .step { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:12.5px; }
+  .step .n { width:22px; height:22px; border-radius:50%; background:var(--panel2); border:1px solid var(--line);
+             display:inline-flex; align-items:center; justify-content:center; font-size:12px; font-weight:700; }
+  .step.active .n { background:var(--warn); color:#1a1305; border-color:var(--warn); }
+  .step.done .n { background:var(--ok); color:#06210f; border-color:var(--ok); }
+  .step.done { color:var(--txt); }
+  .arrow { margin:0 10px; color:var(--line); }
+  .btn { appearance:none; border:1px solid var(--line); background:var(--panel2); color:var(--txt);
+         padding:9px 18px; border-radius:9px; font-size:13.5px; font-weight:600; cursor:pointer; transition:.15s; }
+  .btn:hover:not(:disabled) { border-color:var(--accent); transform:translateY(-1px); }
+  .btn:disabled { opacity:.4; cursor:not-allowed; }
+  .btn-primary { background:linear-gradient(180deg,#0ea5e9,#0284c7); border-color:#0369a1; color:#fff; }
+  .btn-warn { background:linear-gradient(180deg,#f59e0b,#d97706); border-color:#b45309; color:#1c1206; }
+  .btn-ghost { background:transparent; }
+  .btn-sm { padding:5px 12px; font-size:12.5px; border-radius:7px; }
+  .row-actions { display:flex; gap:10px; flex-wrap:wrap; margin-top:14px; }
+  .progress { height:8px; background:var(--panel2); border-radius:99px; overflow:hidden; margin-top:10px; }
+  .progress > i { display:block; height:100%; background:linear-gradient(90deg,var(--warn),var(--accent)); width:0%; transition:width .5s; }
+  .kv { display:grid; grid-template-columns:auto 1fr; gap:5px 14px; font-size:13px; }
+  .kv dt { color:var(--muted); } .kv dd { margin:0; font-variant-numeric:tabular-nums; }
+  table { width:100%; border-collapse:collapse; font-size:12.8px; }
+  th,td { padding:8px 10px; text-align:left; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { color:var(--muted); font-weight:600; position:sticky; top:0; background:var(--panel); }
+  td.wrap, th.wrap { white-space:normal; word-break:break-all; }
+  .table-wrap { overflow:auto; max-height:460px; border-radius:8px; }
+  .tag { padding:1px 8px; border-radius:6px; font-size:11.5px; font-weight:600; }
+  .t-accepted { background:rgba(34,197,94,.16); color:#4ade80; }
+  .t-rejected { background:rgba(245,158,11,.16); color:#fbbf24; }
+  .t-queued { background:rgba(56,189,248,.15); color:#7dd3fc; }
+  .t-failed { background:rgba(239,68,68,.16); color:#f87171; }
+  .act-reserve { color:#7dd3fc; } .act-writeoff { color:#c4b5fd; } .act-release { color:#86efac; }
+  form.query { display:flex; gap:10px; flex-wrap:wrap; align-items:end; }
+  label.f { display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--muted); }
+  input,select { background:#0b1424; border:1px solid var(--line); color:var(--txt); border-radius:8px;
+                 padding:8px 10px; font-size:13px; min-width:130px; }
+  input:focus,select:focus { outline:none; border-color:var(--accent); }
+  .two-col { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+  @media (max-width:1100px){ .two-col{grid-template-columns:1fr;} }
+  .event-log { max-height:240px; overflow:auto; font-size:12.3px; }
+  .event-log .ev { padding:6px 4px; border-bottom:1px dashed var(--line); display:flex; gap:10px; }
+  .event-log .t { color:var(--muted); font-variant-numeric:tabular-nums; flex:none; }
+  #toast { position:fixed; right:22px; bottom:22px; display:flex; flex-direction:column; gap:8px; z-index:99; }
+  .toast { padding:11px 16px; border-radius:10px; background:var(--panel2); border:1px solid var(--line);
+           box-shadow:0 10px 30px rgba(0,0,0,.45); font-size:13px; max-width:420px; animation:slide .2s; }
+  .toast.ok { border-color:var(--ok); } .toast.err { border-color:var(--bad); }
+  @keyframes slide { from{transform:translateY(8px);opacity:0} to{transform:none;opacity:1} }
+  .muted { color:var(--muted); } .ok-text{color:var(--ok)} .bad-text{color:var(--bad)} .warn-text{color:var(--warn)}
+  .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
+  .footer-note { color:var(--muted); font-size:12px; margin-top:18px; line-height:1.7; }
+  .spin { display:inline-block; width:13px; height:13px; border:2px solid var(--line); border-top-color:var(--accent);
+          border-radius:50%; animation:rot .8s linear infinite; vertical-align:-2px; }
+  @keyframes rot { to { transform:rotate(360deg); } }
+  .checkline { display:flex; align-items:center; gap:6px; font-size:12.5px; color:var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>🧊 存储配额服务 · 新旧队列切流控制台</h1>
+    <div class="sub">空间配额预占 / 核销 / 释放 · 全局递增流水号 · 同空间按序入账 · 在线切流与回退</div>
+  </div>
+  <div class="spacer"></div>
+  <div class="ctrl"><span id="healthDot" class="dot"></span><span id="healthText">连接中…</span></div>
+  <div class="ctrl">
+    <label class="checkline"><input type="checkbox" id="autoRefresh" checked style="min-width:auto"> 自动刷新 1s</label>
+    <button class="btn btn-ghost btn-sm" id="refreshBtn">立即刷新</button>
+  </div>
+</header>
+
+<main>
+  <!-- 顶部指标卡 -->
+  <section class="grid cards">
+    <div class="card">
+      <div class="label">当前队列（新请求入队）</div>
+      <div class="value" id="curQueue">—</div>
+      <div class="hint" id="curQueueHint">路由状态读取中</div>
+    </div>
+    <div class="card">
+      <div class="label">切流状态</div>
+      <div class="value" style="font-size:18px;padding-top:8px" id="migState">—</div>
+      <div class="hint" id="migHint">—</div>
+    </div>
+    <div class="card">
+      <div class="label">旧队列积压 <span class="badge b-old" style="font-size:10px">mq-old</span></div>
+      <div class="value" id="oldBacklog">—</div>
+      <div class="hint" id="oldDetail">pending/inflight</div>
+    </div>
+    <div class="card">
+      <div class="label">新队列积压 <span class="badge b-new" style="font-size:10px">mq-new</span></div>
+      <div class="value" id="newBacklog">—</div>
+      <div class="hint" id="newDetail">pending/inflight</div>
+    </div>
+    <div class="card">
+      <div class="label">失败数（系统/死信）</div>
+      <div class="value" id="failCount">—</div>
+      <div class="hint" id="failHint">业务拒绝另计</div>
+    </div>
+    <div class="card">
+      <div class="label">对账差异</div>
+      <div class="value" id="reconDiff">—</div>
+      <div class="hint" id="reconHint">按序重算三方核对</div>
+    </div>
+  </section>
+
+  <!-- 切流操作 -->
+  <section class="section">
+    <div class="panel">
+      <h2>🔀 切流 / 回退控制
+        <button class="btn btn-ghost btn-sm" id="reconBtn" style="margin-left:auto">立即对账</button>
+      </h2>
+      <div class="mig-grid">
+        <div>
+          <div class="steps" id="steps">
+            <div class="step" data-s="0"><span class="n">1</span>触发切换</div><span class="arrow">→</span>
+            <div class="step" data-s="1"><span class="n">2</span>新队列接管新流量</div><span class="arrow">→</span>
+            <div class="step" data-s="2"><span class="n">3</span>原队列同空间按序排空</div><span class="arrow">→</span>
+            <div class="step" data-s="3"><span class="n">4</span>归零完成并停止原队列</div>
+          </div>
+          <div class="progress"><i id="drainBar"></i></div>
+          <div class="row-actions">
+            <button class="btn btn-primary" id="switchBtn">➡️ 切往新队列（old → new）</button>
+            <button class="btn btn-warn" id="rollbackBtn">↩️ 回退到旧队列（new → old）</button>
+            <button class="btn btn-ghost" id="burstBtn" title="向当前主队列突发 300 个合法请求，制造积压">⚡ 制造积压（300 并发请求）</button>
+          </div>
+          <div class="footer-note" style="margin-top:12px">
+            切换瞬间新请求即进入新队列；入账 Worker 对两个队列做<b>每空间流水号闸门</b>合并调度，
+            新队列的高序号消息不会越过旧队列同空间低序号积压。仅当被废弃队列
+            <b>Redis 积压为 0 且库中 queued 流水为 0</b> 时迁移才判定完成，并自动将该队列登记为 stopped、
+            尽力停止对应 MQ 容器。全程请求零系统失败。
+          </div>
+        </div>
+        <div class="card" style="background:#0b1424">
+          <dl class="kv">
+            <dt>迁移状态</dt><dd id="kvState">—</dd>
+            <dt>当前主队列</dt><dd id="kvPrimary">—</dd>
+            <dt>排空队列</dt><dd id="kvDrain">—</dd>
+            <dt>切换开始</dt><dd id="kvStarted">—</dd>
+            <dt>完成时间</dt><dd id="kvCompleted">—</dd>
+            <dt>最新流水号</dt><dd id="kvMaxSeq">—</dd>
+            <dt>累计受理</dt><dd id="kvSubmitted">—</dd>
+            <dt>已入账 / 业务拒绝</dt><dd id="kvDecisions">—</dd>
+            <dt>Worker</dt><dd id="kvWorker">—</dd>
+          </dl>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 两队列详情 -->
+  <section class="section grid two-col">
+    <div class="panel">
+      <h2><span class="badge b-old">OLD · mq-old:6379</span> 旧消息队列</h2>
+      <div id="oldPanel"></div>
+    </div>
+    <div class="panel">
+      <h2><span class="badge b-new">NEW · mq-new:6379</span> 新消息队列</h2>
+      <div id="newPanel"></div>
+    </div>
+  </section>
+
+  <!-- 空间余额 -->
+  <section class="section">
+    <div class="panel">
+      <h2>📦 各空间配额与按序重算结果
+        <span class="muted" style="font-size:12px;font-weight:400">点击行可按该空间查询流水</span>
+      </h2>
+      <div class="table-wrap">
+        <table id="spacesTable">
+          <thead><tr>
+            <th>空间号</th><th>配额上限</th><th>已用</th><th>预占中</th><th>可用</th>
+            <th>活跃会话</th><th>重算已用</th><th>重算预占</th><th>差异</th><th>状态</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 查询 + 提交 -->
+  <section class="section grid two-col">
+    <div class="panel">
+      <h2>🔍 流水 / 空间 / 请求号查询</h2>
+      <form class="query" id="queryForm">
+        <label class="f">空间号
+          <input list="spaceList" id="qSpace" placeholder="如 space-alpha">
+          <datalist id="spaceList"></datalist>
+        </label>
+        <label class="f">流水号
+          <input id="qSeq" type="number" placeholder="如 101" style="min-width:110px">
+        </label>
+        <label class="f">请求号
+          <input id="qReqNo" placeholder="请求号">
+        </label>
+        <label class="f">动作
+          <select id="qAction"><option value="">全部</option><option>reserve</option><option>writeoff</option><option>release</option></select>
+        </label>
+        <label class="f">状态
+          <select id="qStatus"><option value="">全部</option><option>queued</option><option>accepted</option><option>rejected</option><option>failed</option></select>
+        </label>
+        <button class="btn btn-primary" type="submit">查询</button>
+      </form>
+      <div class="table-wrap" style="margin-top:12px;max-height:420px">
+        <table id="journalTable">
+          <thead><tr>
+            <th>流水号</th><th>请求号</th><th>空间</th><th>会话</th><th>动作</th><th>金额</th>
+            <th>队列</th><th>状态/原因</th><th>时间</th>
+          </tr></thead>
+          <tbody><tr><td colspan="9" class="muted" style="text-align:center;padding:20px">输入条件后点击查询（默认展示最新 100 条）</td></tr></tbody>
+        </table>
+      </div>
+      <div class="muted" id="queryTotal" style="margin-top:6px;font-size:12px"></div>
+    </div>
+
+    <div class="panel">
+      <h2>📝 发起配额请求（测试）</h2>
+      <form class="query" id="submitForm" style="align-items:flex-end">
+        <label class="f">空间号
+          <input id="sSpace" list="spaceList" value="space-alpha" required>
+        </label>
+        <label class="f">会话号
+          <input id="sSession" placeholder="留空自动生成">
+        </label>
+        <label class="f">动作
+          <select id="sAction">
+            <option value="reserve">reserve 预占</option>
+            <option value="writeoff">writeoff 核销</option>
+            <option value="release">release 释放</option>
+          </select>
+        </label>
+        <label class="f">金额
+          <input id="sAmount" type="number" value="100" min="0">
+        </label>
+        <label class="f">请求号
+          <input id="sReqNo" placeholder="留空自动生成">
+        </label>
+        <button class="btn btn-primary" type="submit">提交</button>
+      </form>
+      <div id="submitResult" style="margin-top:14px"></div>
+      <div class="footer-note">
+        同一请求号重复提交将返回<b>同一流水号</b>且不会重复入队（幂等）。
+        预占需满足 已用+预占+金额 ≤ 上限；核销实占不得超过该会话预占；
+        不满足规则的请求会被记为 <span class="tag t-rejected">rejected</span>，额度不变。
+      </div>
+      <h2 style="margin-top:18px">🧾 切流事件审计</h2>
+      <div class="event-log" id="eventLog"></div>
+    </div>
+  </section>
+</main>
+
+<div id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const STATE_LABEL = {
+  STABLE_OLD:['稳定 · 当前主队列 old','b-stable'],
+  CUTOVER_TO_NEW:['切流中 · 正在切往 new','b-mig'],
+  STABLE_NEW:['稳定 · 当前主队列 new','b-stable'],
+  ROLLBACK_TO_OLD:['回退中 · 正在回到 old','b-mig']
+};
+const esc = (s) => String(s??'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtTime = (t) => t ? new Date(t).toLocaleTimeString('zh-CN',{hour12:false}) : '—';
+const fmtNum = (n) => (n==null ? '—' : Number(n).toLocaleString('zh-CN'));
+
+function toast(msg, kind='') {
+  const el = document.createElement('div');
+  el.className = 'toast ' + kind; el.textContent = msg;
+  $('toast').appendChild(el);
+  setTimeout(()=>{ el.style.opacity='0'; el.style.transition='opacity .4s'; setTimeout(()=>el.remove(),400); }, 4200);
+}
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  let data = null;
+  try { data = await r.json(); } catch(e) {}
+  if (!r.ok || (data && data.ok === false)) {
+    throw new Error((data && (data.error || data.code)) || ('HTTP '+r.status));
+  }
+  return data;
+}
+
+function queuePanelHtml(q, side) {
+  const st = q.registry_status;
+  const ping = q.ping;
+  const statusBadge = st==='stopped'
+    ? '<span class="badge b-gray">已停止 / 已下线</span>'
+    : (ping===false ? '<span class="badge b-bad">不可达</span>' : '<span class="badge b-stable">运行中</span>');
+  const backlog = q.backlog;
+  return `
+    <dl class="kv">
+      <dt>运行状态</dt><dd>${statusBadge} <span class="muted mono" style="font-size:11.5px">${esc(q.host)}:${q.port} / ${esc(q.container||'')}</span></dd>
+      <dt>积压合计</dt><dd style="font-size:17px;font-weight:700;color:${backlog>0?'var(--warn)':'var(--ok)'}">${fmtNum(backlog)}</dd>
+      <dt>待处理 pending</dt><dd>${fmtNum(q.pending)}</dd>
+      <dt>入账中 inflight</dt><dd>${fmtNum(q.inflight)}</dd>
+      <dt>死信 dlq</dt><dd class="${q.dlq>0?'bad-text':''}">${fmtNum(q.dlq)}</dd>
+      <dt>库内 queued 流水</dt><dd>${fmtNum(q.db_queued)}</dd>
+      <dt>累计流水行</dt><dd>${fmtNum(q.db_rows)}（接受 ${fmtNum(q.db_accepted)} · 拒绝 ${fmtNum(q.db_rejected)} · 失败 ${fmtNum(q.db_failed)}）</dd>
+      <dt>Redis PING</dt><dd>${ping?'<span class="ok-text">PONG</span>':'<span class="bad-text">失败</span>'}</dd>
+    </dl>`;
+}
+
+function renderState(s) {
+  $('healthDot').style.background = 'var(--ok)';
+  $('healthText').textContent = '服务在线 · ' + fmtTime(s.server_time);
+
+  const cq = s.current_queue;
+  $('curQueue').innerHTML = cq==='new'
+    ? '<span class="badge b-new" style="font-size:20px;padding:4px 16px">NEW 新队列</span>'
+    : '<span class="badge b-old" style="font-size:20px;padding:4px 16px">OLD 旧队列</span>';
+  $('curQueueHint').textContent = '路由状态：' + s.migration_state;
+
+  const [label, cls] = STATE_LABEL[s.migration_state] || [s.migration_state,'b-gray'];
+  $('migState').innerHTML = `<span class="badge ${cls}" style="font-size:15px;padding:4px 14px">${esc(label)}</span>`;
+  const draining = s.migration_state==='CUTOVER_TO_NEW' ? 'old'
+                 : s.migration_state==='ROLLBACK_TO_OLD' ? 'new' : null;
+  $('migHint').textContent = draining ? `正在排空 ${draining} 队列（归零后完成）` : '无迁移任务';
+
+  const oq = s.queues.old, nq = s.queues.new;
+  $('oldBacklog').textContent = fmtNum(oq.backlog);
+  $('oldBacklog').style.color = oq.backlog>0 ? 'var(--warn)' : 'var(--ok)';
+  $('oldDetail').textContent = `pending ${fmtNum(oq.pending)} · inflight ${fmtNum(oq.inflight)} · dlq ${fmtNum(oq.dlq)}`;
+  $('newBacklog').textContent = fmtNum(nq.backlog);
+  $('newBacklog').style.color = nq.backlog>0 ? 'var(--warn)' : 'var(--ok)';
+  $('newDetail').textContent = `pending ${fmtNum(nq.pending)} · inflight ${fmtNum(nq.inflight)} · dlq ${fmtNum(nq.dlq)}`;
+
+  const fails = s.counters.failed + s.counters.worker_dlq;
+  $('failCount').textContent = fmtNum(fails);
+  $('failCount').style.color = fails>0 ? 'var(--bad)' : 'var(--ok)';
+  $('failHint').textContent = `业务拒绝 ${fmtNum(s.counters.rejected)} 笔 · worker 瞬时错误 ${fmtNum(s.counters.worker_errors)}`;
+
+  const rc = s.reconcile || {};
+  $('reconDiff').textContent = rc.ok ? '0 ✓' : fmtNum(rc.diff);
+  $('reconDiff').style.color = rc.ok ? 'var(--ok)' : 'var(--bad)';
+  $('reconHint').textContent = rc.ok ? `${rc.spaces.length||0} 空间三方核对一致 · 重放 ${rc.replayed_events||0} 流水`
+                                     : ('存在差异 ' + fmtNum(rc.diff));
+
+  $('oldPanel').innerHTML = queuePanelHtml(oq,'old');
+  $('newPanel').innerHTML = queuePanelHtml(nq,'new');
+
+  // 步骤条
+  const st = s.migration_state;
+  const stepState = { STABLE_OLD:[0,'done'], CUTOVER_TO_NEW:[2,'active'], STABLE_NEW:[4,'done'], ROLLBACK_TO_OLD:[2,'active'] };
+  // 简化：按状态高亮
+  document.querySelectorAll('#steps .step').forEach((el,i)=>{
+    el.classList.remove('active','done');
+    if (st==='STABLE_OLD') { if(i===0) el.classList.add('done'); }
+    else if (st==='CUTOVER_TO_NEW') { if(i<=1) el.classList.add('done'); if(i===2) el.classList.add('active'); }
+    else if (st==='STABLE_NEW') { el.classList.add('done'); }
+    else if (st==='ROLLBACK_TO_OLD') { if(i<=1) el.classList.add('done'); if(i===2) el.classList.add('active'); }
+  });
+  // 排空进度条（以 drain 队列的 库内 queued + redis backlog 估算剩余，起点取提交总量近似）
+  if (draining) {
+    const dq = s.queues[draining];
+    const remain = (dq.backlog==null?0:dq.backlog) + (dq.db_queued||0);
+    // 用累计该队列行数作为分母的近似（含已处理），仅作可视化
+    const total = Math.max(dq.db_rows||0, remain);
+    const pct = total>0 ? Math.max(2, Math.min(100, Math.round((1 - remain/total)*100))) : 100;
+    $('drainBar').style.width = pct+'%';
+  } else {
+    $('drainBar').style.width = st==='STABLE_NEW' ? '100%' : '0%';
+  }
+
+  $('kvState').innerHTML = `<span class="badge ${cls}">${esc(st)}</span>`;
+  $('kvPrimary').innerHTML = cq==='new' ? '<span class="badge b-new">new</span>' : '<span class="badge b-old">old</span>';
+  $('kvDrain').textContent = s.drain_queue || '—';
+  $('kvStarted').textContent = fmtTime(s.switch_started_at);
+  $('kvCompleted').textContent = fmtTime(s.completed_at);
+  $('kvMaxSeq').textContent = `${fmtNum(s.counters.max_seq)}（序列值 ${fmtNum(s.counters.seq_last_value)}）`;
+  $('kvSubmitted').textContent = fmtNum(s.counters.submitted);
+  $('kvDecisions').textContent = `接受 ${fmtNum(s.counters.accepted)} / 拒绝 ${fmtNum(s.counters.rejected)}`;
+  $('kvWorker').innerHTML = s.counters.worker_alive
+    ? `<span class="ok-text">运行中</span> · 已处理 ${fmtNum(s.counters.worker_applied)} · 末号 ${s.counters.last_seq??'—'}`
+    : '<span class="bad-text">未运行</span>';
+
+  // 按钮可用性
+  $('switchBtn').disabled = !(st==='STABLE_OLD');
+  $('rollbackBtn').disabled = !(st==='STABLE_NEW' || st==='CUTOVER_TO_NEW');
+
+  // 空间表
+  const tb = $('spacesTable').querySelector('tbody');
+  tb.innerHTML = (s.spaces||[]).map(sp=>`
+    <tr style="cursor:pointer" data-space="${esc(sp.space_id)}">
+      <td class="mono">${esc(sp.space_id)}</td>
+      <td>${fmtNum(sp.quota_limit)}</td>
+      <td>${fmtNum(sp.used)}</td>
+      <td>${fmtNum(sp.reserved)}</td>
+      <td class="${sp.available<0?'bad-text':'ok-text'}">${fmtNum(sp.available)}</td>
+      <td>${fmtNum(sp.active_sessions)}</td>
+      <td>${fmtNum(sp.calc_used)}</td>
+      <td>${fmtNum(sp.calc_reserved)}</td>
+      <td class="${sp.diff===0?'ok-text':'bad-text'}">${fmtNum(sp.diff)}</td>
+      <td>${sp.ok?'<span class="tag t-accepted">一致</span>':'<span class="tag t-failed">差异</span>'}</td>
+    </tr>`).join('');
+  tb.querySelectorAll('tr').forEach(tr=>tr.onclick=()=>{
+    $('qSpace').value = tr.dataset.space; doQuery();
+    document.querySelector('#journalTable').scrollIntoView({behavior:'smooth',block:'center'});
+  });
+  // datalist
+  $('spaceList').innerHTML = (s.spaces||[]).map(sp=>`<option value="${esc(sp.space_id)}">`).join('');
+
+  // 事件
+  $('eventLog').innerHTML = (s.events||[]).map(e=>`
+    <div class="ev"><span class="t">${fmtTime(e.created_at)}</span>
+      <span><b>${esc(e.kind)}</b> ${e.state?`<span class="muted">[${esc(e.state)}]</span>`:''}
+      ${e.detail?`· ${esc(e.detail)}`:''}</span></div>`).join('') || '<div class="muted">暂无事件</div>';
+}
+
+async function refreshState() {
+  try { renderState(await api('/api/state')); }
+  catch(e){ $('healthDot').style.background='var(--bad)'; $('healthText').textContent='服务不可达: '+e.message; }
+}
+
+async function doQuery() {
+  const p = new URLSearchParams();
+  const map = { qSpace:'space_id', qSeq:'seq', qReqNo:'request_no', qAction:'action', qStatus:'status' };
+  for (const [id,key] of Object.entries(map)) { const v=$(id).value.trim(); if(v) p.set(key,v); }
+  p.set('limit','200');
+  const tbody = $('journalTable').querySelector('tbody');
+  tbody.innerHTML = '<tr><td colspan="9" class="muted" style="text-align:center;padding:18px"><span class="spin"></span> 查询中…</td></tr>';
+  try {
+    const data = await api('/api/journal?'+p.toString());
+    $('queryTotal').textContent = `共 ${data.total} 条（本页 ${data.items.length}，按流水号 ${$('qSeq').value?'精确':'升序'}）`;
+    if (!data.items.length) {
+      tbody.innerHTML = '<tr><td colspan="9" class="muted" style="text-align:center;padding:18px">无匹配流水</td></tr>';
+      return;
+    }
+    tbody.innerHTML = data.items.map(r=>{
+      const stCls = {accepted:'t-accepted',rejected:'t-rejected',queued:'t-queued',failed:'t-failed'}[r.status]||'t-queued';
+      const reason = r.status==='rejected' ? ` · <span class="warn-text">${esc(r.reason)}</span>`
+                   : r.status==='failed' ? ` · <span class="bad-text">${esc(r.reason||'FAILED')}</span>` : '';
+      return `<tr>
+        <td class="mono"><b>${r.seq}</b></td>
+        <td class="mono wrap">${esc(r.request_no)}</td>
+        <td class="mono">${esc(r.space_id)}</td>
+        <td class="mono">${esc(r.session_id)}</td>
+        <td class="act-${r.action}">${esc(r.action)}</td>
+        <td>${fmtNum(r.amount)}</td>
+        <td><span class="badge ${r.queue_name==='new'?'b-new':'b-old'}" style="font-size:10px">${r.queue_name}</span></td>
+        <td><span class="tag ${stCls}">${r.status}</span>${reason}</td>
+        <td class="mono" style="font-size:11.5px">${fmtTime(r.processed_at||r.created_at)}</td>
+      </tr>`;
+    }).join('');
+  } catch(e) {
+    tbody.innerHTML = `<tr><td colspan="9" class="bad-text" style="text-align:center;padding:18px">查询失败：${esc(e.message)}</td></tr>`;
+  }
+}
+
+async function postAction(url, body, okMsg) {
+  try {
+    const data = await api(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body||{})});
+    toast(okMsg + (data.message ? '：'+data.message : ''), 'ok');
+    await refreshState();
+    return data;
+  } catch(e) { toast('操作失败：'+e.message, 'err'); }
+}
+
+$('switchBtn').onclick = () => postAction('/api/switch', {target:'new'}, '已触发切往新队列');
+$('rollbackBtn').onclick = () => postAction('/api/rollback', {}, '已触发回退到旧队列');
+$('reconBtn').onclick = async () => {
+  try { const d = await api('/api/reconcile',{method:'POST'}); toast(d.reconcile.ok?'对账完成：差异 0':'对账发现差异 '+d.reconcile.diff, d.reconcile.ok?'ok':'err'); await refreshState(); }
+  catch(e){ toast('对账失败：'+e.message,'err'); }
+};
+$('refreshBtn').onclick = refreshState;
+$('queryForm').addEventListener('submit', (e)=>{ e.preventDefault(); doQuery(); });
+
+$('submitForm').addEventListener('submit', async (e)=>{
+  e.preventDefault();
+  const reqNo = $('sReqNo').value.trim() || ('WEB-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,7));
+  const session = $('sSession').value.trim() || ('web-sess-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,6));
+  const body = { space_id:$('sSpace').value.trim(), session_id:session, action:$('sAction').value,
+                 amount: parseInt($('sAmount').value||'0',10), request_no:reqNo };
+  const box = $('submitResult');
+  box.innerHTML = '<div class="muted"><span class="spin"></span> 提交中…</div>';
+  try {
+    const r = await api('/api/requests', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+    box.innerHTML = `<div class="card" style="background:#0b1424;padding:12px">
+      <div style="margin-bottom:6px">✅ 已受理${r.duplicate?'（重复请求，返回原号）':''}</div>
+      <dl class="kv">
+        <dt>流水号</dt><dd class="mono" style="font-size:16px;color:var(--accent)"><b>${r.seq}</b></dd>
+        <dt>请求号</dt><dd class="mono">${esc(r.request_no)}</dd>
+        <dt>入队</dt><dd><span class="badge ${r.queue==='new'?'b-new':'b-old'}">${r.queue}</span></dd>
+        <dt>当前状态</dt><dd>${r.status}</dd>
+      </dl>
+      <button class="btn btn-ghost btn-sm" style="margin-top:8px" onclick="(async()=>{ $('qReqNo').value='${esc(r.request_no)}'; await doQuery(); })()">在流水表中查看</button>
+    </div>`;
+    $('sReqNo').value = ''; $('sSession').value = '';
+    refreshState();
+    // 1.2s 后自动查一次最终入账结果
+    setTimeout(async ()=>{ try{ const d=await api('/api/requests/'+encodeURIComponent(reqNo)); const q=d.request;
+      if(q && (q.status==='accepted'||q.status==='rejected')){
+        toast(`请求 ${r.seq} 已入账：${q.status}${q.reason?' / '+q.reason:''}`, q.status==='accepted'?'ok':'');
+      } }catch(_){} }, 1500);
+  } catch(e) {
+    box.innerHTML = `<div class="toast err" style="position:static">❌ ${esc(e.message)}</div>`;
+  }
+});
+
+// 制造积压：并发提交一批合法的 reserve->writeoff 生命周期请求（每请求独立会话）
+$('burstBtn').onclick = async () => {
+  const n = 300;
+  toast(`开始并发突发 ${n} 个请求…`);
+  const spaces = ['space-alpha','space-beta','space-gamma','space-delta','space-epsilon','space-zeta'];
+  const tasks = [];
+  for (let i=0;i<n;i++){
+    const sp = spaces[i % spaces.length];
+    const reqNo = 'BURST-'+Date.now().toString(36)+'-'+i+'-'+Math.random().toString(36).slice(2,6);
+    const sess = 'burst-sess-'+Date.now().toString(36)+'-'+i;
+    const amount = 1 + (i%5);  // 1..5，保证各预置空间可用额度充足
+    tasks.push(api('/api/requests',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({space_id:sp,session_id:sess,action:'reserve',amount,request_no:reqNo})})
+      .catch(e=>({error:e.message})));
+  }
+  const res = await Promise.all(tasks);
+  const errs = res.filter(r=>r&&r.error).length;
+  toast(`突发完成：${n-errs}/${n} 受理成功${errs?('，'+errs+' 失败'):''}`, errs?'err':'ok');
+  refreshState();
+};
+
+let timer = setInterval(()=>{ if($('autoRefresh').checked) refreshState(); }, 1000);
+refreshState();
+</script>
+</body>
+</html>

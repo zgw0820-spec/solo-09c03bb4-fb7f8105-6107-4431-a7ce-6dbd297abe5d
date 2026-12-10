@@ -1,0 +1,145 @@
+# 配额切流服务全套编排：五个独立容器
+#   db       —— PostgreSQL 16：预置配额 + 历史流水（首次启动自动初始化）
+#   mq-old   —— 旧消息队列 Redis 7
+#   mq-new   —— 新消息队列 Redis 7
+#   quota    —— 配额服务 + 切流网页（HTTP API、有序入账 Worker、迁移监控、对账）
+#   clients  —— 并发客户端（持续混合负载 + 幂等重试 + 周期突发）
+#
+# 启动：  docker compose up -d --build
+# 网页：  http://localhost:8080
+# 验收：  docker compose run --rm clients python /app/scenario.py
+# 停止：  docker compose down            （保留数据卷）
+# 清空：  docker compose down -v
+
+name: quota-cutover
+
+networks:
+  quota-net:
+    driver: bridge
+
+volumes:
+  pg-data:
+  mq-old-data:
+  mq-new-data:
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: quota-db
+    environment:
+      POSTGRES_USER: quota
+      POSTGRES_PASSWORD: quota-pass
+      POSTGRES_DB: quota
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    networks: [quota-net]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U quota -d quota"]
+      interval: 2s
+      timeout: 3s
+      retries: 40
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  mq-old:
+    image: redis:7-alpine
+    container_name: quota-mq-old
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    volumes:
+      - mq-old-data:/data
+    networks: [quota-net]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 40
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  mq-new:
+    image: redis:7-alpine
+    container_name: quota-mq-new
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    volumes:
+      - mq-new-data:/data
+    networks: [quota-net]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 40
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  quota:
+    build:
+      context: ./quota
+    image: quota-cutover-quota:latest
+    container_name: quota-service
+    environment:
+      DATABASE_URL: postgresql://quota:quota-pass@db:5432/quota
+      MQ_OLD_HOST: mq-old
+      MQ_OLD_PORT: "6379"
+      MQ_OLD_CONTAINER: quota-mq-old
+      MQ_NEW_HOST: mq-new
+      MQ_NEW_PORT: "6379"
+      MQ_NEW_CONTAINER: quota-mq-new
+      QUEUE_BACKEND: redis
+      HTTP_HOST: "0.0.0.0"
+      HTTP_PORT: "8080"
+      DOCKER_SOCK: /var/run/docker.sock
+      WORKER_POLL_INTERVAL: "0.05"
+      MONITOR_INTERVAL: "0.5"
+      RECONCILE_INTERVAL: "3"
+    ports:
+      - "8080:8080"
+    volumes:
+      # 可选：迁移完成/回退完成后经 Docker Engine API 真正停止/启动对应 MQ 容器；
+      # socket 不存在时代码自动降级为应用层队列下线，不影响切流正确性。
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      db:
+        condition: service_healthy
+      mq-old:
+        condition: service_healthy
+      mq-new:
+        condition: service_healthy
+    networks: [quota-net]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=3).status==200 else 1)"]
+      interval: 3s
+      timeout: 5s
+      start_period: 20s
+      retries: 40
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "3" }
+
+  clients:
+    build:
+      context: ./clients
+    image: quota-cutover-clients:latest
+    container_name: quota-clients
+    environment:
+      QUOTA_URL: http://quota:8080
+      CLIENT_THREADS: "8"
+      LOAD_SECONDS: "0"          # 0 = 持续并发负载
+      ROUND_INTERVAL: "0.12"
+      BURST_EVERY: "45"
+      BURST_SIZE: "240"
+    depends_on:
+      quota:
+        condition: service_healthy
+    networks: [quota-net]
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
